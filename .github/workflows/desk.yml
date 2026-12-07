@@ -1,0 +1,45 @@
+name: deep-read-desk
+# Always-on Kimchi Capital desk: rebuilds deep_read.json from public exchange notices, crypto news RSS and public Telegram
+# previews every 30 minutes and force-pushes it (with its rolling state) to the orphan `data` branch, served CORS-open at
+# https://raw.githubusercontent.com/marcustendere/kimchi-capital-desk/data/deep_read.json
+# Research only. No trading, no exchange keys. Optional repo secret TYPESAFE_API_KEY enables Jev post screening; without it the
+# deterministic lexicon stance is used.
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch: {}
+permissions:
+  contents: write
+concurrency:
+  group: deep-read-desk
+  cancel-in-progress: false
+jobs:
+  desk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Previous state (flags / D-W first-seen times)
+        run: |
+          mkdir -p out
+          if git fetch --depth 1 origin data 2>/dev/null && git show origin/data:deep_state.json > out/deep_state.json 2>/dev/null; then echo "state restored"; else echo '{"flags":{},"dw":{}}' > out/deep_state.json; echo "fresh state"; fi
+      - name: Build deep_read.json
+        env:
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+        run: |
+          JEV="--no-jev"; if [ -n "$TYPESAFE_API_KEY" ]; then JEV="--max-jev 300"; fi
+          node research/deep_read.js $JEV --out out/deep_read.json --state out/deep_state.json --study research/event_study.json | tail -c 2000
+          node -e 'const f=require("./out/deep_read.json"); if(!f.generatedMs||!Array.isArray(f.facts)) {console.error("bad file"); process.exit(1)} console.log("facts", f.facts.length, "generated", f.generated)'
+      - name: Publish to the data branch
+        run: |
+          cd out
+          printf '{"generated":"%s","run":"%s","sha":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$GITHUB_RUN_ID" "$GITHUB_SHA" > status.json
+          git init -q -b data
+          git config user.name "kimchi-desk-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add deep_read.json deep_state.json status.json
+          git commit -q -m "desk $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data
